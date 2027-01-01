@@ -285,14 +285,6 @@ window.PorterFirstPersonRenderer = class PorterFirstPersonRenderer {
       ctx.textAlign = 'center';
       ctx.fillText('비보호 좌회전', top.x, by - sh / 2 + 1 * scale);
     }
-
-    // Countdown / status label when close
-    if (poleH > 40) {
-      ctx.fillStyle = st.state === 'RED' ? '#fca5a5' : st.state === 'YELLOW' ? '#fde68a' : '#86efac';
-      ctx.font = `bold ${Math.max(10, Math.round(12 * scale))}px sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillText(st.state === 'RED' ? '적색불' : st.state === 'YELLOW' ? '황색불' : '녹색불', top.x, by + bh + 14 * scale);
-    }
   }
 
   renderWorldFromCamera(ctx, stage, car, aiCars, peds, tlStates, simTime, W, H, cam, horizonY, fov) {

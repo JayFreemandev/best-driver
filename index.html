@@ -48,17 +48,17 @@
       <section class="viewport-wrap">
         <canvas id="game-canvas" width="1080" height="580" aria-label="포터 주행 시뮬레이션 화면"></canvas>
 
-        <!-- Live Korean Driving Coach Banner -->
-        <div id="coach-banner" class="coach-banner info" role="status" aria-live="polite">
+        <!-- Live Korean Driving Coach Banner (hidden in autonomous exam mode) -->
+        <div id="coach-banner" class="coach-banner info hidden" role="status" aria-live="polite">
           <span class="coach-icon" id="coach-icon">🧭</span>
           <div class="coach-text">
-            <strong id="coach-title">시동이 걸려 있습니다</strong>
-            <span id="coach-desc">클러치(Shift)를 밟고 1단(1) 넣은 뒤 천천히 출발해 보세요.</span>
+            <strong id="coach-title"></strong>
+            <span id="coach-desc"></span>
           </div>
         </div>
 
-        <!-- Objective Checklist Overlay -->
-        <aside class="mission-box" aria-label="현재 미션">
+        <!-- Objective Checklist Overlay (hidden in autonomous exam mode) -->
+        <aside class="mission-box hidden" aria-label="현재 미션">
           <div class="mission-header">현재 목표</div>
           <ul id="mission-list" class="mission-list"></ul>
         </aside>

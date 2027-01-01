@@ -103,7 +103,7 @@
       btn.type = 'button';
       btn.className = 'stage-btn' + (idx === currentStageIndex ? ' active' : '') + (clearedStages.has(sc.id) ? ' cleared' : '');
       btn.textContent = sc.shortName;
-      btn.addEventListener('click', () => loadStage(idx, true));
+      btn.addEventListener('click', () => loadStage(idx, false));
       stageButtonsEl.appendChild(btn);
     });
     hudCleared.innerHTML = `완료 <strong>${clearedStages.size}/${window.SCENARIOS.length}</strong>`;
@@ -120,10 +120,8 @@
   }
 
   function setCoach(type, icon, title, desc) {
-    coachBanner.className = `coach-banner ${type}`;
-    coachIcon.textContent = icon;
-    coachTitle.textContent = title;
-    coachDesc.textContent = desc;
+    // Silent in autonomous exam mode (no live spoilers/hints)
+    coachBanner.classList.add('hidden');
   }
 
   function loadStage(idx, showBriefing = true) {
@@ -260,7 +258,7 @@
       loadStage(currentStageIndex, false);
     } else if (dialogAction === 'clear') {
       if (val === 'secondary' && currentStageIndex < window.SCENARIOS.length - 1) {
-        loadStage(currentStageIndex + 1, true);
+        loadStage(currentStageIndex + 1, false);
       } else {
         loadStage(currentStageIndex, false);
       }
@@ -709,18 +707,14 @@
       // Passed TL1 right turn
       if (car.x > 660 && car.y > 460 && car.y < 640) {
         if (!stageFlags.stoppedAtTL1 && tl1.state === 'RED') {
-          deductScore(20, '적색불 우회전 일시정지 미준수 (-20점)', '전방 빨간불에서 안 멈추고 바로 우회전했습니다!');
-          stageFlags.stoppedAtTL1 = true;
+          triggerFail(
+            '🚨 적색불 우회전 일시정지 위반!',
+            '전방 차량 신호등이 빨간불인데 정지선 앞에서 멈추지 않고 바로 우회전했습니다.',
+            '전방 적색불에서 우회전할 때는 반드시 바퀴가 완전히 멈출 때까지 일시정지한 뒤, 횡단보도 보행자를 확인하고 진행해야 합니다.'
+          );
+          return;
         }
         completeMission('right1');
-        if (car.x < 1260) {
-          setCoach(
-            tl2.state === 'GREEN' ? 'ok' : 'warn',
-            tl2.state === 'GREEN' ? '🟢' : '🔴',
-            tl2.state === 'GREEN' ? '비보호 좌회전 가능 (녹색불 + 맞은편 확인!)' : '비보호 좌회전 정지! (지금 빨간불)',
-            tl2.state === 'GREEN' ? '좌깜빡이(Z) 켜고 맞은편 차가 없을 때 좌회전하세요.' : '비보호 좌회전은 빨간불에 가면 신호위반입니다. 초록불까지 대기!'
-          );
-        }
       }
 
       // Check unprotected left violation at TL2
@@ -802,9 +796,14 @@
       if (car.y > 655 && car.x < 1200) {
         completeMission('lanechange');
       }
-      // Solid line warning near intersection
-      if (pointInRect(car.x, car.y, stage.solidLineZone) && Math.abs(car.steer) > 0.2) {
-        deductScore(15, '실선 구간 차선 변경 주의 (-15점)', '교차로 앞 흰 실선에서는 차선을 바꾸면 안 됩니다!');
+      // Solid line violation near intersection
+      if (pointInRect(car.x, car.y, stage.solidLineZone) && Math.abs(car.steer) > 0.22) {
+        triggerFail(
+          '🚨 백색 실선 진로변경 위반!',
+          '교차로 직전 흰색 실선 구간에서 차선을 변경했습니다.',
+          '교차로 앞 흰색 실선은 진로변경 금지 구간입니다. 점선 구간에서 미리 깜빡이를 켜고 차선을 바꾸거나, 놓쳤다면 직진해서 돌아가야 합니다.'
+        );
+        return;
       }
       const tl = tlStates['tl_seoul'];
       if (car.x > 1375 && car.x < 1560 && tl.state === 'RED') {
@@ -1490,7 +1489,7 @@
     renderQuiz();
   });
 
-  // Boot
-  loadStage(0, true);
+  // Boot directly into autonomous driving (no spoiler briefing popup)
+  loadStage(0, false);
   requestAnimationFrame(loop);
 })();
