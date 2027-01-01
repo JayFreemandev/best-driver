@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>1종 수동 포터 장롱면허 탈출 시뮬레이터</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <span class="badge-porter">1종 수동</span>
+        <h1>포터2 장롱면허 탈출 시뮬레이터</h1>
+      </div>
+
+      <nav class="mode-tabs" aria-label="모드 전환">
+        <button type="button" class="tab-btn active" id="tab-drive" data-tab="drive">🚚 실전 주행 (6코스)</button>
+        <button type="button" class="tab-btn" id="tab-quiz" data-tab="quiz">🚦 신호·상황 즉답 도장 (12문제)</button>
+      </nav>
+
+      <div class="top-controls">
+        <label class="toggle-chip" title="클러치·기어 직접 조작 vs 초보 자동 보조">
+          <input type="checkbox" id="toggle-manual" checked />
+          <span id="manual-mode-label">1종 수동 모드</span>
+        </label>
+        <button type="button" class="icon-btn" id="btn-sound" aria-label="소리 켜기/끄기" title="소리 켜기/끄기">🔊</button>
+        <button type="button" class="icon-btn" id="btn-help" aria-label="조작법 보기" title="조작법 보기">❓ 조작법</button>
+      </div>
+    </header>
+
+    <!-- DRIVE VIEW -->
+    <main id="view-drive" class="drive-layout">
+      <!-- Stage Strip -->
+      <section class="stage-strip" aria-label="코스 선택">
+        <div id="stage-buttons" class="stage-buttons"></div>
+        <div class="stage-meta">
+          <span id="hud-score" class="meta-pill">안전점수 <strong>100</strong></span>
+          <span id="hud-cleared" class="meta-pill">완료 <strong>0/6</strong></span>
+          <button type="button" class="mini-btn" id="btn-briefing">📋 코스 브리핑</button>
+          <button type="button" class="mini-btn" id="btn-restart">↻ 다시 시작 (R)</button>
+        </div>
+      </section>
+
+      <!-- Main Viewport -->
+      <section class="viewport-wrap">
+        <canvas id="game-canvas" width="1080" height="580" aria-label="포터 주행 시뮬레이션 화면"></canvas>
+
+        <!-- Live Korean Driving Coach Banner -->
+        <div id="coach-banner" class="coach-banner info" role="status" aria-live="polite">
+          <span class="coach-icon" id="coach-icon">🧭</span>
+          <div class="coach-text">
+            <strong id="coach-title">시동이 걸려 있습니다</strong>
+            <span id="coach-desc">클러치(Shift)를 밟고 1단(1) 넣은 뒤 천천히 출발해 보세요.</span>
+          </div>
+        </div>
+
+        <!-- Objective Checklist Overlay -->
+        <aside class="mission-box" aria-label="현재 미션">
+          <div class="mission-header">현재 목표</div>
+          <ul id="mission-list" class="mission-list"></ul>
+        </aside>
+
+        <!-- Blind Spot / Sensor Alert -->
+        <div id="sensor-hud" class="sensor-hud hidden">
+          <span class="sensor-label">주차/측면 센서</span>
+          <div class="sensor-bars">
+            <span class="sbar" id="sbar-1"></span>
+            <span class="sbar" id="sbar-2"></span>
+            <span class="sbar" id="sbar-3"></span>
+            <span class="sbar" id="sbar-4"></span>
+          </div>
+          <span id="sensor-dist">-- m</span>
+        </div>
+
+        <!-- Stall Overlay -->
+        <div id="stall-overlay" class="stall-overlay hidden">
+          <div class="stall-card">
+            <div class="stall-title">⚠️ 시동 꺼짐 (STALL)</div>
+            <p id="stall-reason">클러치를 너무 급하게 떼었거나 기어가 너무 높습니다.</p>
+            <button type="button" class="primary-btn" id="btn-ignite">🔑 재시동 걸기 (K)</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Porter II Cockpit Dashboard -->
+      <section class="cockpit" aria-label="포터2 계기판 및 조작부">
+        <!-- Gauges -->
+        <div class="panel gauges-panel">
+          <div class="gauge">
+            <div class="gauge-label">RPM <small>x1000</small></div>
+            <div class="gauge-value" id="hud-rpm">0.8</div>
+            <div class="bar-track"><div class="bar-fill rpm-fill" id="bar-rpm"></div></div>
+            <div class="gauge-sub" id="hud-engine-state">엔진 정상 · 아이들</div>
+          </div>
+          <div class="gauge">
+            <div class="gauge-label">속도 <small>km/h</small></div>
+            <div class="gauge-value" id="hud-speed">0</div>
+            <div class="bar-track"><div class="bar-fill speed-fill" id="bar-speed"></div></div>
+            <div class="gauge-sub" id="hud-limit">제한 50 km/h</div>
+          </div>
+        </div>
+
+        <!-- Signals & Indicators -->
+        <div class="panel signals-panel">
+          <div class="signal-row">
+            <button type="button" class="sig-btn" id="btn-left-sig" title="좌측 깜빡이 (Z)">◀ 좌깜빡이 (Z)</button>
+            <button type="button" class="sig-btn" id="btn-hazard" title="비상등 (X)">⚠️ 비상등 (X)</button>
+            <button type="button" class="sig-btn" id="btn-right-sig" title="우측 깜빡이 (C)">우깜빡이 (C) ▶</button>
+          </div>
+          <div class="signal-row">
+            <button type="button" class="sig-btn" id="btn-horn" title="경적 (H)">📯 경적 (H)</button>
+            <button type="button" class="sig-btn" id="btn-handbrake" title="사이드브레이크 (Space)">🅿️ 사이드 (Space)</button>
+            <button type="button" class="sig-btn" id="btn-key" title="재시동 (K)">🔑 시동 (K)</button>
+          </div>
+          <div class="bsm-row">
+            <span class="bsm-lamp" id="bsm-left">좌 사각지대</span>
+            <span class="bsm-lamp" id="bsm-right">우 사각지대</span>
+          </div>
+        </div>
+
+        <!-- H-Pattern Shifter -->
+        <div class="panel shifter-panel">
+          <div class="panel-title">기어 변속 <small>(1~5, R / Q·E)</small></div>
+          <div class="h-shifter" id="h-shifter">
+            <button type="button" class="gear-btn" data-gear="1">1</button>
+            <button type="button" class="gear-btn" data-gear="3">3</button>
+            <button type="button" class="gear-btn" data-gear="5">5</button>
+            <button type="button" class="gear-btn active" data-gear="0">N</button>
+            <button type="button" class="gear-btn" data-gear="2">2</button>
+            <button type="button" class="gear-btn" data-gear="4">4</button>
+            <button type="button" class="gear-btn gear-r" data-gear="-1">R</button>
+          </div>
+          <div class="gear-hint" id="gear-hint">Shift(클러치) 밟고 1단</div>
+        </div>
+
+        <!-- Pedals -->
+        <div class="panel pedals-panel">
+          <div class="pedal-col">
+            <div class="pedal-bar"><div class="pedal-fill clutch" id="bar-clutch"></div></div>
+            <button type="button" class="pedal-btn" id="pedal-clutch">클러치<br><small>Shift</small></button>
+          </div>
+          <div class="pedal-col">
+            <div class="pedal-bar"><div class="pedal-fill brake" id="bar-brake"></div></div>
+            <button type="button" class="pedal-btn" id="pedal-brake">브레이크<br><small>S / ↓</small></button>
+          </div>
+          <div class="pedal-col">
+            <div class="pedal-bar"><div class="pedal-fill gas" id="bar-gas"></div></div>
+            <button type="button" class="pedal-btn" id="pedal-gas">액셀<br><small>W / ↑</small></button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- QUIZ DOJO VIEW -->
+    <main id="view-quiz" class="quiz-layout hidden">
+      <section class="quiz-card">
+        <div class="quiz-top">
+          <span class="quiz-badge" id="quiz-progress">문제 1 / 12</span>
+          <span class="quiz-score" id="quiz-score">정답 0개</span>
+        </div>
+        <h2 id="quiz-title" class="quiz-title"></h2>
+        <div id="quiz-visual" class="quiz-visual" aria-hidden="true"></div>
+        <p id="quiz-question" class="quiz-question"></p>
+        <div id="quiz-options" class="quiz-options"></div>
+        <div id="quiz-feedback" class="quiz-feedback hidden">
+          <div id="quiz-feedback-head" class="quiz-feedback-head"></div>
+          <p id="quiz-feedback-body"></p>
+          <div class="quiz-rule-box" id="quiz-rule-box"></div>
+          <button type="button" class="primary-btn" id="btn-quiz-next">다음 상황 →</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Stage Briefing / Crash / Clear Modal (Native <dialog>) -->
+  <dialog id="event-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-inner">
+      <div class="dialog-badge" id="dialog-badge">코스 브리핑</div>
+      <h1 id="dialog-title">코스 안내</h1>
+      <div id="dialog-body" class="dialog-body"></div>
+      <form method="dialog" class="dialog-actions" id="dialog-actions">
+        <button type="submit" value="primary" class="primary-btn" id="dialog-primary-btn" autofocus>출발하기</button>
+        <button type="submit" value="secondary" class="secondary-btn hidden" id="dialog-secondary-btn">다음 코스</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Help Modal (Native <dialog>) -->
+  <dialog id="help-dialog" aria-labelledby="help-title" closedby="any">
+    <div class="dialog-inner">
+      <div class="dialog-badge">조작 가이드</div>
+      <h1 id="help-title">1종 수동 포터2 조작법</h1>
+      <div class="help-grid">
+        <div class="help-item"><strong>W / ↑</strong><span>액셀 (가속)</span></div>
+        <div class="help-item"><strong>S / ↓</strong><span>브레이크 (감속)</span></div>
+        <div class="help-item"><strong>A / D (← / →)</strong><span>핸들 조향</span></div>
+        <div class="help-item"><strong>Shift</strong><span>클러치 밟기 (기어 변속·정차 필수)</span></div>
+        <div class="help-item"><strong>1~5 / 0(N) / R</strong><span>직접 기어 변속 (또는 Q/E 업다운)</span></div>
+        <div class="help-item"><strong>Z / C / X</strong><span>좌깜빡이 / 우깜빡이 / 비상등</span></div>
+        <div class="help-item"><strong>Space / K / H</strong><span>사이드브레이크 / 재시동 / 경적</span></div>
+      </div>
+      <div class="help-tip">
+        <strong>💡 진짜 초보 팁:</strong> 수동 변속이 처음엔 헷갈리면 우측 상단 <strong>[1종 수동 모드]</strong> 체크를 잠시 꺼서 <strong>[초보 자동 보조]</strong>로 신호·차선·회전교차로부터 익힌 뒤, 수동 모드로 넘어오면 훨씬 덜 무섭습니다!
+      </div>
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="close" class="primary-btn" autofocus>닫기</button>
+      </form>
+    </div>
+  </dialog>
+
+  <script src="audio.js"></script>
+  <script src="scenarios.js"></script>
+  <script src="quiz.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
