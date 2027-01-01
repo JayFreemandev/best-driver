@@ -140,6 +140,12 @@ html, body {
   border-color: var(--accent);
 }
 
+.icon-btn.active-view {
+  background: #0f294a;
+  border-color: var(--accent);
+  color: #e0f2fe;
+}
+
 /* Stage Strip */
 .drive-layout {
   display: flex;

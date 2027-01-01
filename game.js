@@ -3,6 +3,7 @@
   const canvas = document.getElementById('game-canvas');
   const ctx = canvas.getContext('2d');
   const audio = new window.PorterAudio();
+  const fpvRenderer = new window.PorterFirstPersonRenderer();
 
   // DOM refs
   const stageButtonsEl = document.getElementById('stage-buttons');
@@ -37,6 +38,7 @@
 
   const toggleManual = document.getElementById('toggle-manual');
   const manualModeLabel = document.getElementById('manual-mode-label');
+  const btnViewMode = document.getElementById('btn-view-mode');
 
   // Constants
   const PX_PER_METER = 18;
@@ -48,6 +50,9 @@
   let currentStageIndex = 0;
   let clearedStages = new Set();
   let manualMode = true;
+  let viewMode = 'fpv'; // 'fpv' (1인칭 운전석) | 'top' (탑뷰)
+  let bsmLeftAlert = false;
+  let bsmRightAlert = false;
   let paused = true;
   let dialogAction = 'briefing'; // 'briefing' | 'crash' | 'clear'
   let score = 100;
@@ -631,6 +636,8 @@
         else bsmR = true;
       }
     }
+    bsmLeftAlert = bsmL;
+    bsmRightAlert = bsmR;
     bsmLeft.classList.toggle('alert', bsmL);
     bsmRight.classList.toggle('alert', bsmR);
 
@@ -1126,6 +1133,11 @@
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!stage || !car) return;
 
+    if (viewMode === 'fpv') {
+      fpvRenderer.render(ctx, stage, car, aiCars, peds, tlStates, simTime, blinkPhase, bsmLeftAlert, bsmRightAlert);
+      return;
+    }
+
     // Smooth camera
     camera.x += (car.x - camera.x) * 0.12;
     camera.y += (car.y - camera.y) * 0.12;
@@ -1329,6 +1341,7 @@
     }
     if (e.code === 'KeyH') audio.horn();
     if (e.code === 'KeyK') igniteEngine();
+    if (e.code === 'KeyV') toggleViewMode();
   });
 
   window.addEventListener('keyup', (e) => {
@@ -1374,6 +1387,13 @@
     const muted = audio.toggleMute();
     e.currentTarget.textContent = muted ? '🔇' : '🔊';
   });
+
+  function toggleViewMode() {
+    viewMode = viewMode === 'fpv' ? 'top' : 'fpv';
+    btnViewMode.textContent = viewMode === 'fpv' ? '👁️ 1인칭 운전석 (V)' : '🗺️ 위에서 보기 (V)';
+    btnViewMode.classList.toggle('active-view', viewMode === 'fpv');
+  }
+  btnViewMode.addEventListener('click', toggleViewMode);
 
   toggleManual.addEventListener('change', () => {
     manualMode = toggleManual.checked;
