@@ -1,486 +1,595 @@
-// 1st-Person Porter II Cockpit 3D Perspective Renderer + Mini-Map + Reverse Camera
+// Real WebGL 3D Korean Street Renderer (Three.js) — Bongo Vans, Porters, Seoul Buses, Taxis & Korean Storefronts
 window.PorterFirstPersonRenderer = class PorterFirstPersonRenderer {
   constructor() {
-    this.fov = 520;
-    this.camH = 34; // High cab-over Porter II driver eye height
-    this.near = 10;
+    this.webglCanvas = document.getElementById('webgl-canvas');
+    this.enabled = Boolean(window.THREE && this.webglCanvas);
+    this.scene = null;
+    this.camera = null;
+    this.revCamera = null;
+    this.renderer = null;
+    this.stageId = null;
+    this.aiMeshes = [];
+    this.pedMeshes = [];
+    this.tlBulbs = {};
+    this.signTextures = {};
+    this.scale = 1 / 18; // 18 px = 1 meter in Three.js world
+
+    if (this.enabled) {
+      try {
+        this.initThree();
+      } catch (err) {
+        console.warn('WebGL init failed, falling back:', err);
+        this.enabled = false;
+      }
+    }
   }
 
-  // Transform world (x, y, z) to camera space (fwd, right, up)
-  toCam(wx, wy, wz, cx, cy, cosA, sinA, camH) {
-    const dx = wx - cx;
-    const dy = wy - cy;
-    return {
-      fwd: dx * cosA + dy * sinA,
-      right: -dx * sinA + dy * cosA,
-      z: wz - camH
+  initThree() {
+    const THREE = window.THREE;
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.webglCanvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setSize(1080, 580, false);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = false;
+
+    this.camera = new THREE.PerspectiveCamera(62, 1080 / 580, 0.2, 260);
+    this.revCamera = new THREE.PerspectiveCamera(78, 260 / 145, 0.2, 140);
+  }
+
+  makeKoreanSignTexture(text, bgColor, fgColor) {
+    const key = `${text}|${bgColor}|${fgColor}`;
+    if (this.signTextures[key]) return this.signTextures[key];
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = bgColor;
+    g.fillRect(0, 0, 256, 64);
+    g.strokeStyle = 'rgba(255,255,255,0.45)';
+    g.lineWidth = 4;
+    g.strokeRect(3, 3, 250, 58);
+    g.fillStyle = fgColor;
+    g.font = 'bold 34px "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, 128, 34);
+    const tex = new window.THREE.CanvasTexture(c);
+    this.signTextures[key] = tex;
+    return tex;
+  }
+
+  makeBuildingTexture(baseColor) {
+    const key = `bldg|${baseColor}`;
+    if (this.signTextures[key]) return this.signTextures[key];
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const g = c.getContext('2d');
+    g.fillStyle = baseColor;
+    g.fillRect(0, 0, 256, 256);
+    // Floor ledges
+    g.fillStyle = 'rgba(0,0,0,0.18)';
+    for (let y = 0; y < 256; y += 64) g.fillRect(0, y, 256, 6);
+    // Korean office/apartment windows
+    for (let row = 0; row < 4; row++) {
+      for (let col = 0; col < 4; col++) {
+        g.fillStyle = (row + col) % 3 === 0 ? '#93c5fd' : '#1e293b';
+        g.fillRect(14 + col * 60, 14 + row * 64, 42, 36);
+        g.strokeStyle = '#475569';
+        g.lineWidth = 2;
+        g.strokeRect(14 + col * 60, 14 + row * 64, 42, 36);
+      }
+    }
+    const tex = new window.THREE.CanvasTexture(c);
+    tex.wrapS = window.THREE.RepeatWrapping;
+    tex.wrapT = window.THREE.RepeatWrapping;
+    this.signTextures[key] = tex;
+    return tex;
+  }
+
+  makePillarTexture() {
+    if (this.signTextures.pillar) return this.signTextures.pillar;
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 256;
+    const g = c.getContext('2d');
+    g.fillStyle = '#64748b';
+    g.fillRect(0, 0, 128, 256);
+    // Yellow/black safety hazard stripes on lower half (Korean underground garage pillar!)
+    g.fillStyle = '#facc15';
+    g.fillRect(0, 150, 128, 106);
+    g.fillStyle = '#111827';
+    for (let i = -128; i < 256; i += 28) {
+      g.beginPath();
+      g.moveTo(i, 256); g.lineTo(i + 14, 256); g.lineTo(i + 64, 150); g.lineTo(i + 50, 150);
+      g.closePath(); g.fill();
+    }
+    const tex = new window.THREE.CanvasTexture(c);
+    this.signTextures.pillar = tex;
+    return tex;
+  }
+
+  // Create distinct 3D Korean vehicle meshes: Porter, Bongo van, Seoul Bus, Seoul Taxi, Sedan
+  createVehicleMesh(kind, colorHex) {
+    const THREE = window.THREE;
+    const group = new THREE.Group();
+    const darkMat = new THREE.MeshLambertMaterial({ color: 0x111827 });
+    const glassMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+    const headMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+    const tailMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 12);
+    wheelGeo.rotateZ(Math.PI / 2);
+
+    const addWheels = (zFront, zRear, halfW) => {
+      [[-halfW, zFront], [halfW, zFront], [-halfW, zRear], [halfW, zRear]].forEach(([wx, wz]) => {
+        const w = new THREE.Mesh(wheelGeo, darkMat);
+        w.position.set(wx, 0.36, wz);
+        group.add(w);
+      });
     };
-  }
 
-  // Sutherland-Hodgman clip polygon in camera space against fwd >= near
-  clipNear(pts) {
-    const out = [];
-    const n = pts.length;
-    for (let i = 0; i < n; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % n];
-      const aIn = a.fwd >= this.near;
-      const bIn = b.fwd >= this.near;
-      if (aIn && bIn) {
-        out.push(b);
-      } else if (aIn && !bIn) {
-        const t = (this.near - a.fwd) / (b.fwd - a.fwd);
-        out.push({ fwd: this.near, right: a.right + (b.right - a.right) * t, z: a.z + (b.z - a.z) * t });
-      } else if (!aIn && bIn) {
-        const t = (this.near - a.fwd) / (b.fwd - a.fwd);
-        out.push({ fwd: this.near, right: a.right + (b.right - a.right) * t, z: a.z + (b.z - a.z) * t });
-        out.push(b);
-      }
+    // Note: in Three.js, local +X = forward direction (matches world angle 0 = +X)
+    if (kind === 'bus') {
+      const blueMat = new THREE.MeshLambertMaterial({ color: 0x1d4ed8 });
+      const whiteMat = new THREE.MeshLambertMaterial({ color: 0xf1f5f9 });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(6.4, 2.3, 2.05), blueMat);
+      body.position.set(0, 1.5, 0);
+      group.add(body);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(6.3, 0.28, 2.0), whiteMat);
+      roof.position.set(0, 2.72, 0);
+      group.add(roof);
+      const winBand = new THREE.Mesh(new THREE.BoxGeometry(6.1, 0.9, 2.08), glassMat);
+      winBand.position.set(0.05, 1.95, 0);
+      group.add(winBand);
+      // Bus LED sign
+      const led = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.35), new THREE.MeshBasicMaterial({ map: this.makeKoreanSignTexture('402 강남역', '#0f172a', '#4ade80') }));
+      led.rotation.y = Math.PI / 2;
+      led.position.set(3.22, 2.35, 0);
+      group.add(led);
+      // Headlights & Taillights
+      [-0.7, 0.7].forEach((z) => {
+        const hl = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.25, 0.35), headMat);
+        hl.position.set(3.21, 0.85, z); group.add(hl);
+        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.25, 0.35), tailMat);
+        tl.position.set(-3.21, 0.9, z); group.add(tl);
+      });
+      wheelGeo.rotateY(Math.PI / 2);
+      [[-2.0, -0.95], [-2.0, 0.95], [2.0, -0.95], [2.0, 0.95]].forEach(([wx, wz]) => {
+        const w = new THREE.Mesh(wheelGeo, darkMat);
+        w.position.set(wx, 0.38, wz); group.add(w);
+      });
+      return group;
     }
-    return out;
-  }
 
-  project(pt, W, horizonY, fov) {
-    const scale = fov / pt.fwd;
-    return {
-      x: W / 2 + pt.right * scale,
-      y: horizonY - pt.z * scale
-    };
-  }
-
-  drawWorldPoly(ctx, worldPts, fill, stroke, lineW, cam, W, horizonY, fov) {
-    const camPts = worldPts.map((p) => this.toCam(p.x, p.y, p.z || 0, cam.x, cam.y, cam.cos, cam.sin, cam.h));
-    const clipped = this.clipNear(camPts);
-    if (clipped.length < 3) return;
-    ctx.beginPath();
-    clipped.forEach((p, i) => {
-      const s = this.project(p, W, horizonY, fov);
-      if (i === 0) ctx.moveTo(s.x, s.y);
-      else ctx.lineTo(s.x, s.y);
-    });
-    ctx.closePath();
-    if (fill) {
-      ctx.fillStyle = fill;
-      ctx.fill();
-    }
-    if (stroke) {
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = lineW || 1.5;
-      ctx.stroke();
-    }
-  }
-
-  drawWorldSegment(ctx, x1, y1, x2, y2, color, width, cam, W, horizonY, fov) {
-    let a = this.toCam(x1, y1, 0.3, cam.x, cam.y, cam.cos, cam.sin, cam.h);
-    let b = this.toCam(x2, y2, 0.3, cam.x, cam.y, cam.cos, cam.sin, cam.h);
-    if (a.fwd < this.near && b.fwd < this.near) return;
-    if (a.fwd < this.near) {
-      const t = (this.near - a.fwd) / (b.fwd - a.fwd);
-      a = { fwd: this.near, right: a.right + (b.right - a.right) * t, z: a.z + (b.z - a.z) * t };
-    } else if (b.fwd < this.near) {
-      const t = (this.near - b.fwd) / (a.fwd - b.fwd);
-      b = { fwd: this.near, right: b.right + (a.right - b.right) * t, z: b.z + (a.z - b.z) * t };
-    }
-    const sa = this.project(a, W, horizonY, fov);
-    const sb = this.project(b, W, horizonY, fov);
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.moveTo(sa.x, sa.y);
-    ctx.lineTo(sb.x, sb.y);
-    ctx.stroke();
-  }
-
-  drawRectGround(ctx, r, fill, stroke, cam, W, horizonY, fov) {
-    this.drawWorldPoly(ctx, [
-      { x: r.x, y: r.y, z: 0 },
-      { x: r.x + r.w, y: r.y, z: 0 },
-      { x: r.x + r.w, y: r.y + r.h, z: 0 },
-      { x: r.x, y: r.y + r.h, z: 0 }
-    ], fill, stroke, 2, cam, W, horizonY, fov);
-  }
-
-  drawBox3D(ctx, x, y, w, h, heightZ, topColor, frontColor, sideColor, cam, W, horizonY, fov) {
-    const corners = [
-      { x, y },
-      { x: x + w, y },
-      { x: x + w, y: y + h },
-      { x, y: y + h }
-    ];
-    // 4 vertical faces sorted by distance to camera
-    const faces = [
-      { pts: [corners[0], corners[1]], color: frontColor },
-      { pts: [corners[1], corners[2]], color: sideColor },
-      { pts: [corners[2], corners[3]], color: frontColor },
-      { pts: [corners[3], corners[0]], color: sideColor }
-    ].map((f) => {
-      const mx = (f.pts[0].x + f.pts[1].x) / 2;
-      const my = (f.pts[0].y + f.pts[1].y) / 2;
-      return { ...f, dist: Math.hypot(mx - cam.x, my - cam.y) };
-    }).sort((a, b) => b.dist - a.dist);
-
-    faces.forEach((f) => {
-      this.drawWorldPoly(ctx, [
-        { x: f.pts[0].x, y: f.pts[0].y, z: 0 },
-        { x: f.pts[1].x, y: f.pts[1].y, z: 0 },
-        { x: f.pts[1].x, y: f.pts[1].y, z: heightZ },
-        { x: f.pts[0].x, y: f.pts[0].y, z: heightZ }
-      ], f.color, 'rgba(15,23,42,0.45)', 1, cam, W, horizonY, fov);
-    });
-
-    // Roof
-    this.drawWorldPoly(ctx, corners.map((c) => ({ x: c.x, y: c.y, z: heightZ })), topColor, 'rgba(255,255,255,0.08)', 1, cam, W, horizonY, fov);
-  }
-
-  drawVehicle3D(ctx, v, cam, W, horizonY, fov) {
-    const len = v.isBus ? 112 : 66;
-    const wid = v.isBus ? 34 : 28;
-    const bodyH = v.isBus ? 46 : 24;
-    const cos = Math.cos(v.angle);
-    const sin = Math.sin(v.angle);
-    const hw = len / 2;
-    const hh = wid / 2;
-
-    const base = [
-      { x: v.x + hw * cos - hh * sin, y: v.y + hw * sin + hh * cos }, // Front-Right
-      { x: v.x + hw * cos + hh * sin, y: v.y + hw * sin - hh * cos }, // Front-Left
-      { x: v.x - hw * cos + hh * sin, y: v.y - hw * sin - hh * cos }, // Rear-Left
-      { x: v.x - hw * cos - hh * sin, y: v.y - hw * sin + hh * cos }  // Rear-Right
-    ];
-
-    const cMain = v.color || '#cbd5e1';
-    const cSide = v.isBus ? '#1d4ed8' : '#94a3b8';
-
-    const faces = [
-      { a: base[0], b: base[1], color: cMain, kind: 'front' },
-      { a: base[1], b: base[2], color: cSide, kind: 'side' },
-      { a: base[2], b: base[3], color: cMain, kind: 'rear' },
-      { a: base[3], b: base[0], color: cSide, kind: 'side' }
-    ].map((f) => ({
-      ...f,
-      dist: Math.hypot((f.a.x + f.b.x) / 2 - cam.x, (f.a.y + f.b.y) / 2 - cam.y)
-    })).sort((a, b) => b.dist - a.dist);
-
-    faces.forEach((f) => {
-      this.drawWorldPoly(ctx, [
-        { x: f.a.x, y: f.a.y, z: 3 },
-        { x: f.b.x, y: f.b.y, z: 3 },
-        { x: f.b.x, y: f.b.y, z: bodyH },
-        { x: f.a.x, y: f.a.y, z: bodyH }
-      ], f.color, '#0f172a', 1.2, cam, W, horizonY, fov);
-
-      // Windshield / Headlights / Taillights
-      if (f.kind === 'front' || f.kind === 'rear') {
-        const winZ1 = bodyH * 0.55;
-        const winZ2 = bodyH * 0.92;
-        this.drawWorldPoly(ctx, [
-          { x: f.a.x + (f.b.x - f.a.x) * 0.12, y: f.a.y + (f.b.y - f.a.y) * 0.12, z: winZ1 },
-          { x: f.a.x + (f.b.x - f.a.x) * 0.88, y: f.a.y + (f.b.y - f.a.y) * 0.88, z: winZ1 },
-          { x: f.a.x + (f.b.x - f.a.x) * 0.88, y: f.a.y + (f.b.y - f.a.y) * 0.88, z: winZ2 },
-          { x: f.a.x + (f.b.x - f.a.x) * 0.12, y: f.a.y + (f.b.y - f.a.y) * 0.12, z: winZ2 }
-        ], '#1e293b', null, 0, cam, W, horizonY, fov);
-
-        const lampColor = f.kind === 'front' ? '#fef08a' : '#ef4444';
-        [[0.08, 0.28], [0.72, 0.92]].forEach(([t1, t2]) => {
-          this.drawWorldPoly(ctx, [
-            { x: f.a.x + (f.b.x - f.a.x) * t1, y: f.a.y + (f.b.y - f.a.y) * t1, z: 7 },
-            { x: f.a.x + (f.b.x - f.a.x) * t2, y: f.a.y + (f.b.y - f.a.y) * t2, z: 7 },
-            { x: f.a.x + (f.b.x - f.a.x) * t2, y: f.a.y + (f.b.y - f.a.y) * t2, z: 12 },
-            { x: f.a.x + (f.b.x - f.a.x) * t1, y: f.a.y + (f.b.y - f.a.y) * t1, z: 12 }
-          ], lampColor, null, 0, cam, W, horizonY, fov);
-        });
-      }
-    });
-
-    // Roof
-    this.drawWorldPoly(ctx, base.map((p) => ({ x: p.x, y: p.y, z: bodyH })), cMain, '#1e293b', 1, cam, W, horizonY, fov);
-  }
-
-  drawPedestrian3D(ctx, p, simTime, cam, W, horizonY, fov) {
-    const c = this.toCam(p.x, p.y, 0, cam.x, cam.y, cam.cos, cam.sin, cam.h);
-    if (c.fwd < this.near || c.fwd > 900) return;
-    const base = this.project(c, W, horizonY, fov);
-    const top = this.project({ fwd: c.fwd, right: c.right, z: 28 - cam.h }, W, horizonY, fov);
-    const h = Math.max(8, base.y - top.y);
-    const w = h * 0.38;
-    const bob = Math.sin(simTime * 10) * (h * 0.04);
-
-    // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.beginPath();
-    ctx.ellipse(base.x, base.y, w * 0.7, h * 0.08, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Torso
-    ctx.fillStyle = '#f43f5e';
-    ctx.fillRect(base.x - w / 2, top.y + h * 0.25 + bob, w, h * 0.45);
-    // Legs
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(base.x - w * 0.4, top.y + h * 0.7, w * 0.32, h * 0.3);
-    ctx.fillRect(base.x + w * 0.08, top.y + h * 0.7, w * 0.32, h * 0.3);
-    // Head
-    ctx.fillStyle = '#fed7aa';
-    ctx.beginPath();
-    ctx.arc(base.x, top.y + h * 0.14 + bob, h * 0.12, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  drawTrafficLight3D(ctx, tl, st, cam, W, horizonY, fov) {
-    const c = this.toCam(tl.x, tl.y, 0, cam.x, cam.y, cam.cos, cam.sin, cam.h);
-    if (c.fwd < 18 || c.fwd > 1100) return;
-    const base = this.project(c, W, horizonY, fov);
-    const top = this.project({ fwd: c.fwd, right: c.right, z: 92 - cam.h }, W, horizonY, fov);
-    const poleH = base.y - top.y;
-    const scale = Math.max(0.28, Math.min(1.6, fov / c.fwd));
-
-    // Pole
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = Math.max(2, 6 * scale);
-    ctx.beginPath();
-    ctx.moveTo(base.x, base.y);
-    ctx.lineTo(top.x, top.y);
-    ctx.stroke();
-
-    // Overhead 4-bulb Korean traffic light box
-    const bw = 112 * scale;
-    const bh = 30 * scale;
-    const bx = top.x - bw / 2;
-    const by = top.y - bh / 2;
-
-    ctx.fillStyle = '#0f172a';
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = Math.max(1, 2 * scale);
-    ctx.beginPath();
-    ctx.roundRect(bx, by, bw, bh, 6 * scale);
-    ctx.fill();
-    ctx.stroke();
-
-    const r = 8.5 * scale;
-    const bulbs = [
-      { ox: 0.16, on: st.state === 'RED', col: '#ef4444' },
-      { ox: 0.39, on: st.state === 'YELLOW', col: '#f59e0b' },
-      { ox: 0.61, on: false, col: '#22c55e' },
-      { ox: 0.84, on: st.state === 'GREEN', col: '#22c55e' }
-    ];
-    bulbs.forEach((b) => {
-      ctx.fillStyle = b.on ? b.col : '#1e293b';
-      ctx.beginPath();
-      ctx.arc(bx + bw * b.ox, by + bh / 2, r, 0, Math.PI * 2);
-      ctx.fill();
-      if (b.on) {
-        ctx.fillStyle = b.col + '44';
-        ctx.beginPath();
-        ctx.arc(bx + bw * b.ox, by + bh / 2, r * 1.9, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    });
-
-    if (tl.unprotectedLeft && scale > 0.35) {
-      const sw = 92 * scale;
-      const sh = 22 * scale;
-      ctx.fillStyle = '#1d4ed8';
-      ctx.fillRect(top.x - sw / 2, by - sh - 4 * scale, sw, sh);
-      ctx.fillStyle = '#fff';
-      ctx.font = `bold ${Math.max(9, Math.round(12 * scale))}px sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillText('비보호 좌회전', top.x, by - sh / 2 + 1 * scale);
-    }
-  }
-
-  renderWorldFromCamera(ctx, stage, car, aiCars, peds, tlStates, simTime, W, H, cam, horizonY, fov) {
-    // 1. Sky / Underground ceiling
-    if (stage.underground) {
-      const ceil = ctx.createLinearGradient(0, 0, 0, horizonY);
-      ceil.addColorStop(0, '#090d12');
-      ceil.addColorStop(1, '#1e293b');
-      ctx.fillStyle = ceil;
-      ctx.fillRect(0, 0, W, horizonY);
-      // Ceiling fluorescent strips
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.25)';
-      for (let i = 0; i < 6; i++) {
-        ctx.fillRect(W * (0.1 + i * 0.16), horizonY * 0.25 + (i % 2) * 18, 70, 5);
-      }
+    if (kind === 'porter') {
+      // Hyundai Porter II / Kia Bongo III 1-ton truck!
+      const cabMat = new THREE.MeshLambertMaterial({ color: colorHex || 0x1d4ed8 });
+      const bedMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
+      const cargoMat = new THREE.MeshLambertMaterial({ color: 0xb45309 });
+      // Cab-over front
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(1.65, 1.55, 1.75), cabMat);
+      cab.position.set(1.45, 1.25, 0);
+      group.add(cab);
+      // Windshield
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.75, 1.58), glassMat);
+      win.position.set(2.26, 1.55, 0);
+      group.add(win);
+      // Cargo bed
+      const bed = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.55, 1.78), bedMat);
+      bed.position.set(-0.9, 0.85, 0);
+      group.add(bed);
+      // Cardboard cargo boxes inside bed
+      const box1 = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.7, 0.8), cargoMat);
+      box1.position.set(-0.5, 1.45, -0.3);
+      group.add(box1);
+      const box2 = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.55, 0.75), new THREE.MeshLambertMaterial({ color: 0xd97706 }));
+      box2.position.set(-1.5, 1.38, 0.25);
+      group.add(box2);
+      // Lights
+      [-0.62, 0.62].forEach((z) => {
+        const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.34), headMat);
+        hl.position.set(2.29, 0.8, z); group.add(hl);
+        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.18, 0.32), tailMat);
+        tl.position.set(-2.34, 0.72, z); group.add(tl);
+      });
+    } else if (kind === 'bongo_van') {
+      // Korean Bongo / Starex / Carnival Van (봉고차 승합차!)
+      const vanMat = new THREE.MeshLambertMaterial({ color: colorHex || 0xe2e8f0 });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(4.6, 1.55, 1.82), vanMat);
+      body.position.set(0, 1.2, 0);
+      group.add(body);
+      const winBand = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.62, 1.85), glassMat);
+      winBand.position.set(0.1, 1.58, 0);
+      group.add(winBand);
+      [-0.65, 0.65].forEach((z) => {
+        const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.34), headMat);
+        hl.position.set(2.31, 0.82, z); group.add(hl);
+        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.25, 0.32), tailMat);
+        tl.position.set(-2.31, 0.9, z); group.add(tl);
+      });
     } else {
-      const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
-      sky.addColorStop(0, '#0f294a');
-      sky.addColorStop(0.65, '#3b6ea5');
-      sky.addColorStop(1, '#93c5fd');
-      ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, W, horizonY);
+      // Korean Sedan or Seoul Orange Taxi
+      const isTaxi = kind === 'taxi';
+      const bodyMat = new THREE.MeshLambertMaterial({ color: isTaxi ? 0xf97316 : (colorHex || 0xcbd5e1) });
+      const lower = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.78, 1.76), bodyMat);
+      lower.position.set(0, 0.74, 0);
+      group.add(lower);
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.62, 1.58), bodyMat);
+      cabin.position.set(-0.15, 1.4, 0);
+      group.add(cabin);
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.48, 1.6), glassMat);
+      glass.position.set(-0.15, 1.4, 0);
+      group.add(glass);
+      if (isTaxi) {
+        const sign = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.22, 0.52), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
+        sign.position.set(-0.1, 1.82, 0);
+        group.add(sign);
+      }
+      [-0.62, 0.62].forEach((z) => {
+        const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.18, 0.34), headMat);
+        hl.position.set(2.11, 0.78, z); group.add(hl);
+        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.18, 0.34), tailMat);
+        tl.position.set(-2.11, 0.8, z); group.add(tl);
+      });
+    }
 
-      // Subtle Seoul city skyline on horizon (rotates smoothly with car.angle!)
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
-      const shift = ((-cam.angle / (Math.PI * 2)) * W * 2) % W;
-      for (let i = -2; i < 16; i++) {
-        const bx = (i * 95 + shift + W * 2) % (W + 190) - 95;
-        const bh = 24 + ((i * 37) % 52);
-        ctx.fillRect(bx, horizonY - bh, 64, bh);
+    // Wheels (oriented along X travel axis)
+    const wGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.22, 12);
+    wGeo.rotateX(Math.PI / 2);
+    [[-1.35, -0.85], [-1.35, 0.85], [1.35, -0.85], [1.35, 0.85]].forEach(([wx, wz]) => {
+      const w = new THREE.Mesh(wGeo, darkMat);
+      w.position.set(wx, 0.34, wz);
+      group.add(w);
+    });
+
+    return group;
+  }
+
+  createPedestrianMesh() {
+    const THREE = window.THREE;
+    const g = new THREE.Group();
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 10), new THREE.MeshLambertMaterial({ color: 0xfed7aa }));
+    head.position.y = 1.56;
+    g.add(head);
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.26), new THREE.MeshLambertMaterial({ color: 0xe11d48 }));
+    torso.position.y = 1.06;
+    g.add(torso);
+    const legGeo = new THREE.BoxGeometry(0.16, 0.68, 0.18);
+    const legMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+    const legL = new THREE.Mesh(legGeo, legMat);
+    legL.position.set(-0.11, 0.36, 0);
+    const legR = new THREE.Mesh(legGeo, legMat);
+    legR.position.set(0.11, 0.36, 0);
+    g.add(legL, legR);
+    g.userData = { legL, legR };
+    return g;
+  }
+
+  buildStageScene(stage, aiCars, peds) {
+    const THREE = window.THREE;
+    const s = this.scale;
+    this.stageId = stage.id;
+    this.aiMeshes = [];
+    this.pedMeshes = [];
+    this.tlBulbs = {};
+
+    const scene = new THREE.Scene();
+    if (stage.underground) {
+      scene.background = new THREE.Color(0x0c1118);
+      scene.fog = new THREE.Fog(0x0c1118, 14, 75);
+    } else {
+      scene.background = new THREE.Color(0x7fb3e8);
+      scene.fog = new THREE.Fog(0x9bc4ec, 45, 190);
+    }
+
+    // Lighting
+    const hemi = new THREE.HemisphereLight(stage.underground ? 0xdbeafe : 0xe0f2fe, 0x1e293b, stage.underground ? 0.95 : 0.85);
+    scene.add(hemi);
+    const dir = new THREE.DirectionalLight(0xffffff, stage.underground ? 0.45 : 0.9);
+    dir.position.set(40, 80, 30);
+    scene.add(dir);
+
+    // Ground plane
+    const gw = stage.world.w * s + 120;
+    const gh = stage.world.h * s + 120;
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(gw, gh),
+      new THREE.MeshLambertMaterial({ color: stage.underground ? 0x1f2937 : 0x263829 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set((stage.world.w * s) / 2, -0.04, (stage.world.h * s) / 2);
+    scene.add(ground);
+
+    // Underground concrete ceiling + fluorescent lights
+    if (stage.underground) {
+      const ceil = new THREE.Mesh(
+        new THREE.PlaneGeometry(gw, gh),
+        new THREE.MeshLambertMaterial({ color: 0x111827, side: THREE.DoubleSide })
+      );
+      ceil.rotation.x = Math.PI / 2;
+      ceil.position.set((stage.world.w * s) / 2, 4.6, (stage.world.h * s) / 2);
+      scene.add(ceil);
+
+      const lampMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+      for (let lx = 10; lx < stage.world.w * s; lx += 14) {
+        for (let lz = 10; lz < stage.world.h * s; lz += 14) {
+          const lamp = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 0.35), lampMat);
+          lamp.position.set(lx, 4.5, lz);
+          scene.add(lamp);
+        }
       }
     }
 
-    // 2. Ground plane
-    ctx.fillStyle = stage.underground ? '#1b232d' : '#1b2a20';
-    ctx.fillRect(0, horizonY, W, H - horizonY);
+    const addFlatRect = (x, y, w, h, color, yPos = 0.01) => {
+      const m = new THREE.Mesh(
+        new THREE.PlaneGeometry(w * s, h * s),
+        new THREE.MeshLambertMaterial({ color })
+      );
+      m.rotation.x = -Math.PI / 2;
+      m.position.set((x + w / 2) * s, yPos, (y + h / 2) * s);
+      scene.add(m);
+    };
 
-    // 3. Roads & markings
+    // Roads + Korean markings
     (stage.roads || []).forEach((r) => {
-      const roadCol = r.dir === 'lot' ? '#252e3a' : r.dir === 'ramp' ? '#334155' : '#2d3748';
-      this.drawRectGround(ctx, r, roadCol, null, cam, W, horizonY, fov);
+      const col = r.dir === 'lot' ? 0x2b3441 : r.dir === 'ramp' ? 0x374151 : 0x2d3542;
+      addFlatRect(r.x, r.y, r.w, r.h, col, 0.0);
 
       if (r.dir === 'h') {
         const midY = r.y + r.h / 2;
-        this.drawWorldSegment(ctx, r.x, midY - 2, r.x + r.w, midY - 2, '#facc15', 3, cam, W, horizonY, fov);
-        this.drawWorldSegment(ctx, r.x, midY + 2, r.x + r.w, midY + 2, '#facc15', 3, cam, W, horizonY, fov);
-
+        addFlatRect(r.x, midY - 3, r.w, 2.2, 0xfacc15, 0.02);
+        addFlatRect(r.x, midY + 1.5, r.w, 2.2, 0xfacc15, 0.02);
         const laneH = r.h / r.lanes;
         for (let i = 1; i < r.lanes; i++) {
           if (i === r.lanes / 2) continue;
           const ly = r.y + i * laneH;
           for (let dx = r.x; dx < r.x + r.w; dx += 54) {
-            this.drawWorldSegment(ctx, dx, ly, Math.min(r.x + r.w, dx + 26), ly, 'rgba(255,255,255,0.75)', 2, cam, W, horizonY, fov);
+            addFlatRect(dx, ly - 1, Math.min(26, r.x + r.w - dx), 2, 0xf8fafc, 0.02);
           }
         }
         if (r.busLaneY) {
-          this.drawRectGround(ctx, { x: r.x, y: r.busLaneY, w: r.w, h: r.busLaneH }, 'rgba(37, 99, 235, 0.35)', '#3b82f6', cam, W, horizonY, fov);
+          addFlatRect(r.x, r.busLaneY, r.w, r.busLaneH, 0x1d4ed8, 0.015);
+          addFlatRect(r.x, r.busLaneY + r.busLaneH - 2, r.w, 3.5, 0x60a5fa, 0.025);
         }
       } else if (r.dir === 'v') {
         const midX = r.x + r.w / 2;
-        this.drawWorldSegment(ctx, midX - 2, r.y, midX - 2, r.y + r.h, '#facc15', 3, cam, W, horizonY, fov);
-        this.drawWorldSegment(ctx, midX + 2, r.y, midX + 2, r.y + r.h, '#facc15', 3, cam, W, horizonY, fov);
-
+        addFlatRect(midX - 3, r.y, 2.2, r.h, 0xfacc15, 0.02);
+        addFlatRect(midX + 1.5, r.y, 2.2, r.h, 0xfacc15, 0.02);
         const laneW = r.w / r.lanes;
         for (let i = 1; i < r.lanes; i++) {
           if (i === r.lanes / 2) continue;
           const lx = r.x + i * laneW;
           for (let dy = r.y; dy < r.y + r.h; dy += 54) {
-            this.drawWorldSegment(ctx, lx, dy, lx, Math.min(r.y + r.h, dy + 26), 'rgba(255,255,255,0.75)', 2, cam, W, horizonY, fov);
+            addFlatRect(lx - 1, dy, 2, Math.min(26, r.y + r.h - dy), 0xf8fafc, 0.02);
           }
         }
       }
     });
 
-    // Roundabout ring & island
+    // Roundabout ring & green Korean central island
     if (stage.roundabout) {
       const rb = stage.roundabout;
-      const segs = 28;
-      for (let i = 0; i < segs; i++) {
-        const a1 = (i / segs) * Math.PI * 2;
-        const a2 = ((i + 1) / segs) * Math.PI * 2;
-        this.drawWorldPoly(ctx, [
-          { x: rb.cx + Math.cos(a1) * rb.innerR, y: rb.cy + Math.sin(a1) * rb.innerR, z: 0 },
-          { x: rb.cx + Math.cos(a1) * rb.outerR, y: rb.cy + Math.sin(a1) * rb.outerR, z: 0 },
-          { x: rb.cx + Math.cos(a2) * rb.outerR, y: rb.cy + Math.sin(a2) * rb.outerR, z: 0 },
-          { x: rb.cx + Math.cos(a2) * rb.innerR, y: rb.cy + Math.sin(a2) * rb.innerR, z: 0 }
-        ], '#2d3748', null, 0, cam, W, horizonY, fov);
-      }
-      // Central island curb
-      for (let i = 0; i < segs; i++) {
-        const a1 = (i / segs) * Math.PI * 2;
-        const a2 = ((i + 1) / segs) * Math.PI * 2;
-        this.drawWorldPoly(ctx, [
-          { x: rb.cx + Math.cos(a1) * rb.innerR, y: rb.cy + Math.sin(a1) * rb.innerR, z: 0 },
-          { x: rb.cx + Math.cos(a2) * rb.innerR, y: rb.cy + Math.sin(a2) * rb.innerR, z: 0 },
-          { x: rb.cx + Math.cos(a2) * rb.innerR, y: rb.cy + Math.sin(a2) * rb.innerR, z: 14 },
-          { x: rb.cx + Math.cos(a1) * rb.innerR, y: rb.cy + Math.sin(a1) * rb.innerR, z: 14 }
-        ], '#15803d', '#052e16', 1, cam, W, horizonY, fov);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(rb.innerR * s, rb.outerR * s, 40),
+        new THREE.MeshLambertMaterial({ color: 0x2d3542, side: THREE.DoubleSide })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(rb.cx * s, 0.01, rb.cy * s);
+      scene.add(ring);
+
+      const island = new THREE.Mesh(
+        new THREE.CylinderGeometry(rb.innerR * s, rb.innerR * s, 0.7, 36),
+        new THREE.MeshLambertMaterial({ color: 0x166534 })
+      );
+      island.position.set(rb.cx * s, 0.35, rb.cy * s);
+      scene.add(island);
+
+      // Decorative trees in roundabout center
+      for (let i = 0; i < 5; i++) {
+        const ang = (i / 5) * Math.PI * 2;
+        const tx = rb.cx * s + Math.cos(ang) * (rb.innerR * s * 0.45);
+        const tz = rb.cy * s + Math.sin(ang) * (rb.innerR * s * 0.45);
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1.8, 8), new THREE.MeshLambertMaterial({ color: 0x78350f }));
+        trunk.position.set(tx, 1.2, tz);
+        const foliage = new THREE.Mesh(new THREE.SphereGeometry(1.1, 10, 10), new THREE.MeshLambertMaterial({ color: 0x22c55e }));
+        foliage.position.set(tx, 2.5, tz);
+        scene.add(trunk, foliage);
       }
     }
 
-    // Stop lines, solid lines, pocket, crosswalks, goal
-    (stage.trafficLights || []).forEach((tl) => {
-      if (tl.stopLine) {
-        this.drawRectGround(ctx, tl.stopLine, 'rgba(255,255,255,0.85)', null, cam, W, horizonY, fov);
-      }
-    });
+    // Solid lines, pocket, crosswalks, goal
     if (stage.solidLineZone) {
       const sz = stage.solidLineZone;
       for (let ly = sz.y + 70; ly < sz.y + sz.h; ly += 70) {
-        this.drawWorldSegment(ctx, sz.x, ly, sz.x + sz.w, ly, '#ffffff', 4, cam, W, horizonY, fov);
+        addFlatRect(sz.x, ly - 1.5, sz.w, 3, 0xffffff, 0.025);
       }
     }
     if (stage.pocketZone) {
-      this.drawRectGround(ctx, stage.pocketZone, 'rgba(250, 204, 21, 0.32)', '#facc15', cam, W, horizonY, fov);
+      const pz = stage.pocketZone;
+      addFlatRect(pz.x, pz.y, pz.w, pz.h, 0xca8a04, 0.02);
     }
     (stage.crosswalks || []).forEach((cw) => {
-      const st = tlStates[cw.tlId];
-      this.drawRectGround(ctx, cw, st && st.ped === 'GREEN' ? 'rgba(74,222,128,0.4)' : 'rgba(255,255,255,0.38)', '#f8fafc', cam, W, horizonY, fov);
+      if (cw.orient === 'v') {
+        for (let y = cw.y + 5; y < cw.y + cw.h - 5; y += 14) addFlatRect(cw.x + 3, y, cw.w - 6, 7, 0xf8fafc, 0.025);
+      } else {
+        for (let x = cw.x + 5; x < cw.x + cw.w - 5; x += 14) addFlatRect(x, cw.y + 3, 7, cw.h - 6, 0xf8fafc, 0.025);
+      }
     });
     if (stage.goal) {
-      this.drawRectGround(ctx, stage.goal, 'rgba(34, 197, 94, 0.32)', '#22c55e', cam, W, horizonY, fov);
+      const g = stage.goal;
+      addFlatRect(g.x, g.y, g.w, g.h, 0x16a34a, 0.03);
+      // Glowing green corner bollards so GOAL is unmistakable in 3D!
+      const postMat = new THREE.MeshBasicMaterial({ color: 0x4ade80 });
+      [[g.x, g.y], [g.x + g.w, g.y], [g.x, g.y + g.h], [g.x + g.w, g.y + g.h]].forEach(([px, py]) => {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 1.8, 8), postMat);
+        post.position.set(px * s, 0.9, py * s);
+        scene.add(post);
+      });
     }
 
-    // 4. Depth-sorted 3D Objects (walls, parked cars, AI cars, pedestrians, traffic lights)
-    const drawables = [];
-    (stage.walls || []).forEach((w) => {
-      const cx = w.x + w.w / 2;
-      const cy = w.y + w.h / 2;
-      const dist = Math.hypot(cx - cam.x, cy - cam.y);
-      if (dist < 1350) {
-        const isPillar = w.w < 50 && w.h < 50;
-        const heightZ = stage.underground ? (isPillar ? 95 : 70) : (w.h > 80 && w.w > 80 ? 115 : 28);
-        drawables.push({
-          dist,
-          draw: () => this.drawBox3D(
-            ctx, w.x, w.y, w.w, w.h, heightZ,
-            stage.underground ? '#334155' : '#1e293b',
-            isPillar ? '#f59e0b' : (stage.underground ? '#475569' : '#334155'),
-            isPillar ? '#d97706' : (stage.underground ? '#3b485b' : '#263244'),
-            cam, W, horizonY, fov
-          )
-        });
+    // Korean Storefronts, Buildings, Underground Walls & Pillars
+    const koreanSigns = [
+      ['김밥천국', '#ea580c', '#ffffff'],
+      ['GS25 편의점', '#0284c7', '#ffffff'],
+      ['CU 편의점', '#6d28d9', '#a3e635'],
+      ['서울 약국', '#15803d', '#ffffff'],
+      ['공인중개사', '#1d4ed8', '#fef08a'],
+      ['치킨·호프', '#b91c1c', '#fef08a'],
+      ['강남 정형외과', '#0369a1', '#ffffff'],
+      ['세탁소', '#0f766e', '#ffffff'],
+      ['커피·베이커리', '#78350f', '#fef3c7'],
+      ['포터 정비소', '#334155', '#38bdf8']
+    ];
+    const bldgColors = ['#475569', '#57534e', '#3f4f63', '#64748b', '#52525b'];
+
+    (stage.walls || []).forEach((w, idx) => {
+      const bw = w.w * s;
+      const bd = w.h * s;
+      const cx = (w.x + w.w / 2) * s;
+      const cz = (w.y + w.h / 2) * s;
+      const isPillar = w.w < 50 && w.h < 50;
+      const isGuardrail = !stage.underground && (w.h <= 65 || w.w <= 65);
+      const bh = stage.underground ? (isPillar ? 4.5 : 4.2) : isGuardrail ? 1.4 : (7 + (idx % 3) * 4.5);
+
+      let mat;
+      if (isPillar) {
+        mat = new THREE.MeshLambertMaterial({ map: this.makePillarTexture() });
+      } else if (stage.underground || isGuardrail) {
+        mat = new THREE.MeshLambertMaterial({ color: stage.underground ? 0x475569 : 0x64748b });
+      } else {
+        const tex = this.makeBuildingTexture(bldgColors[idx % bldgColors.length]);
+        mat = new THREE.MeshLambertMaterial({ map: tex });
+      }
+
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), mat);
+      mesh.position.set(cx, bh / 2, cz);
+      scene.add(mesh);
+
+      // Attach vibrant Korean street signboards on city buildings!
+      if (!stage.underground && !isGuardrail && bw > 5 && bd > 5) {
+        const [txt, bg, fg] = koreanSigns[idx % koreanSigns.length];
+        const signTex = this.makeKoreanSignTexture(txt, bg, fg);
+        const signMat = new THREE.MeshBasicMaterial({ map: signTex });
+        const sw = Math.min(7.5, bw * 0.65);
+        const sh = 1.6;
+        // Front & back signboards
+        const s1 = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), signMat);
+        s1.position.set(cx, 3.1, cz + bd / 2 + 0.08);
+        const s2 = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), signMat);
+        s2.rotation.y = Math.PI;
+        s2.position.set(cx, 3.1, cz - bd / 2 - 0.08);
+        scene.add(s1, s2);
+
+        // Street trees along sidewalks
+        const treeCount = Math.min(4, Math.floor(bw / 10));
+        for (let t = 0; t < treeCount; t++) {
+          const tx = (w.x * s) + 3 + t * 10;
+          const tz = cz + (idx % 2 === 0 ? bd / 2 + 1.1 : -bd / 2 - 1.1);
+          const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 6), new THREE.MeshLambertMaterial({ color: 0x78350f }));
+          trunk.position.set(tx, 1.1, tz);
+          const crown = new THREE.Mesh(new THREE.SphereGeometry(1.25, 8, 8), new THREE.MeshLambertMaterial({ color: 0x16a34a }));
+          crown.position.set(tx, 2.8, tz);
+          scene.add(trunk, crown);
+        }
       }
     });
 
-    (stage.parkedCars || []).forEach((pc) => {
-      const dist = Math.hypot(pc.x - cam.x, pc.y - cam.y);
-      if (dist < 1100) drawables.push({ dist, draw: () => this.drawVehicle3D(ctx, pc, cam, W, horizonY, fov) });
-    });
-
-    aiCars.forEach((ai) => {
-      const dist = Math.hypot(ai.x - cam.x, ai.y - cam.y);
-      if (dist < 1200) drawables.push({ dist, draw: () => this.drawVehicle3D(ctx, ai, cam, W, horizonY, fov) });
-    });
-
-    peds.forEach((p) => {
-      const dist = Math.hypot(p.x - cam.x, p.y - cam.y);
-      if (dist < 900) drawables.push({ dist, draw: () => this.drawPedestrian3D(ctx, p, simTime, cam, W, horizonY, fov) });
-    });
-
+    // Korean 4-bulb Overhead Traffic Light Gantries (NO text labels underneath!)
     (stage.trafficLights || []).forEach((tl) => {
-      const dist = Math.hypot(tl.x - cam.x, tl.y - cam.y);
-      if (dist < 1100) drawables.push({ dist: dist - 30, draw: () => this.drawTrafficLight3D(ctx, tl, tlStates[tl.id], cam, W, horizonY, fov) });
+      if (tl.stopLine) {
+        addFlatRect(tl.stopLine.x, tl.stopLine.y, tl.stopLine.w, tl.stopLine.h > 30 ? tl.stopLine.h : 7, 0xf8fafc, 0.028);
+      }
+      const gx = tl.x * s;
+      const gz = tl.y * s;
+      const poleMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 6.2, 8), poleMat);
+      pole.position.set(gx, 3.1, gz);
+      scene.add(pole);
+
+      const box = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.95, 0.55), new THREE.MeshLambertMaterial({ color: 0x0f172a }));
+      box.position.set(gx, 5.6, gz);
+      // Orient box facing approaching player
+      if (tl.id === 'tl2' || tl.id === 'tl_seoul') box.rotation.y = Math.PI / 2;
+      scene.add(box);
+
+      const bulbGeo = new THREE.SphereGeometry(0.28, 12, 12);
+      const mkBulb = (ox) => {
+        const m = new THREE.Mesh(bulbGeo, new THREE.MeshBasicMaterial({ color: 0x1e293b }));
+        m.position.set(ox, 0, 0.22);
+        box.add(m);
+        const mBack = new THREE.Mesh(bulbGeo, m.material);
+        mBack.position.set(ox, 0, -0.22);
+        box.add(mBack);
+        return m;
+      };
+      this.tlBulbs[tl.id] = {
+        red: mkBulb(-1.2),
+        yellow: mkBulb(-0.4),
+        arrow: mkBulb(0.4),
+        green: mkBulb(1.2)
+      };
+
+      if (tl.unprotectedLeft) {
+        const sign = new THREE.Mesh(
+          new THREE.BoxGeometry(2.6, 0.8, 0.12),
+          new THREE.MeshBasicMaterial({ map: this.makeKoreanSignTexture('비보호 좌회전', '#1d4ed8', '#ffffff') })
+        );
+        sign.position.set(0, 0.98, 0);
+        box.add(sign);
+      }
     });
 
-    drawables.sort((a, b) => b.dist - a.dist);
-    drawables.forEach((d) => d.draw());
+    // Parked vehicles (mix of Porters, Bongo vans, Taxis, Sedans!)
+    const parkKinds = ['porter', 'bongo_van', 'sedan', 'taxi'];
+    (stage.parkedCars || []).forEach((pc, i) => {
+      const m = this.createVehicleMesh(parkKinds[i % parkKinds.length], pc.color);
+      m.position.set(pc.x * s, 0, pc.y * s);
+      m.rotation.y = -pc.angle;
+      scene.add(m);
+    });
+
+    // Moving AI vehicles (Seoul Buses, Porters, Bongo Vans, Taxis, Sedans!)
+    const aiKinds = ['bongo_van', 'porter', 'taxi', 'sedan'];
+    aiCars.forEach((ai, i) => {
+      const kind = ai.isBus ? 'bus' : aiKinds[i % aiKinds.length];
+      const m = this.createVehicleMesh(kind, ai.color);
+      m.position.set(ai.x * s, 0, ai.y * s);
+      m.rotation.y = -ai.angle;
+      scene.add(m);
+      this.aiMeshes.push(m);
+    });
+
+    // Pedestrians
+    peds.forEach((p) => {
+      const m = this.createPedestrianMesh();
+      m.position.set(p.x * s, 0, p.y * s);
+      scene.add(m);
+      this.pedMeshes.push(m);
+    });
+
+    this.scene = scene;
   }
 
-  drawCabOverlay(ctx, stage, car, aiCars, blinkPhase, bsmL, bsmR, W, H) {
-    // Subtle road speed vibration
-    const vibY = car.stalled ? 0 : Math.sin(performance.now() * 0.04) * Math.min(2.2, Math.abs(car.speedKmh) * 0.02 + 0.35);
-
+  drawCabOverlay(ctx, stage, car, blinkPhase, bsmL, bsmR, W, H) {
+    const vibY = car.stalled ? 0 : Math.sin(performance.now() * 0.04) * Math.min(2.0, Math.abs(car.speedKmh) * 0.02 + 0.3);
     ctx.save();
     ctx.translate(0, vibY);
 
-    // Top roof trim + A-pillars (Porter II cab-over windshield frame)
+    // Porter II A-pillars & roof trim
     ctx.fillStyle = '#0c1118';
-    ctx.fillRect(0, 0, W, 16);
-    // Left A-pillar
+    ctx.fillRect(0, 0, W, 14);
     ctx.beginPath();
-    ctx.moveTo(0, 0); ctx.lineTo(68, 0); ctx.lineTo(36, H - 115); ctx.lineTo(0, H - 115);
+    ctx.moveTo(0, 0); ctx.lineTo(62, 0); ctx.lineTo(32, H - 110); ctx.lineTo(0, H - 110);
     ctx.closePath(); ctx.fill();
-    // Right A-pillar
     ctx.beginPath();
-    ctx.moveTo(W, 0); ctx.lineTo(W - 68, 0); ctx.lineTo(W - 36, H - 115); ctx.lineTo(W, H - 115);
+    ctx.moveTo(W, 0); ctx.lineTo(W - 62, 0); ctx.lineTo(W - 32, H - 110); ctx.lineTo(W, H - 110);
     ctx.closePath(); ctx.fill();
 
-    // Left & Right Side Mirrors with live BSM alert!
+    // Side mirrors with BSM alert
     const drawMirror = (x, y, w, h, label, alert) => {
       ctx.fillStyle = '#111827';
       ctx.strokeStyle = alert ? '#f97316' : '#475569';
       ctx.lineWidth = alert ? 3 : 2;
       ctx.beginPath(); ctx.roundRect(x, y, w, h, 8); ctx.fill(); ctx.stroke();
-
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(x + 5, y + 5, w - 10, h - 10);
       ctx.fillStyle = alert ? '#fb923c' : '#64748b';
@@ -488,18 +597,18 @@ window.PorterFirstPersonRenderer = class PorterFirstPersonRenderer {
       ctx.textAlign = 'center';
       ctx.fillText(alert ? '⚠️ 사각지대 차!' : label, x + w / 2, y + h / 2 + 4);
     };
-    drawMirror(8, H - 235, 92, 64, '좌 미러 안전', bsmL);
-    drawMirror(W - 100, H - 235, 92, 64, '우 미러 안전', bsmR);
+    drawMirror(8, H - 230, 92, 62, '좌 미러 안전', bsmL);
+    drawMirror(W - 100, H - 230, 92, 62, '우 미러 안전', bsmR);
 
-    // Porter II Dashboard Hood
-    const dashY = H - 118;
+    // Porter II Dashboard
+    const dashY = H - 114;
     const grad = ctx.createLinearGradient(0, dashY, 0, H);
     grad.addColorStop(0, '#1e2530');
     grad.addColorStop(1, '#0b0f17');
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.moveTo(0, dashY + 14);
-    ctx.quadraticCurveTo(W * 0.28, dashY - 22, W * 0.45, dashY + 4);
+    ctx.quadraticCurveTo(W * 0.28, dashY - 20, W * 0.45, dashY + 4);
     ctx.lineTo(W, dashY + 14);
     ctx.lineTo(W, H);
     ctx.lineTo(0, H);
@@ -509,7 +618,6 @@ window.PorterFirstPersonRenderer = class PorterFirstPersonRenderer {
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Dashboard Blinker Arrows
     if (blinkPhase) {
       ctx.fillStyle = '#22c55e';
       ctx.font = 'bold 22px sans-serif';
@@ -517,7 +625,6 @@ window.PorterFirstPersonRenderer = class PorterFirstPersonRenderer {
       if (car.rightSig || car.hazard) ctx.fillText('▶', W * 0.36, dashY + 26);
     }
 
-    // Center Gear & Speed mini cluster on dash
     ctx.fillStyle = '#0f172a';
     ctx.strokeStyle = '#334155';
     ctx.beginPath(); ctx.roundRect(W * 0.265, dashY + 6, 94, 34, 6); ctx.fill(); ctx.stroke();
@@ -527,34 +634,28 @@ window.PorterFirstPersonRenderer = class PorterFirstPersonRenderer {
     const gTxt = car.gear === -1 ? 'R' : car.gear === 0 ? 'N' : `${car.gear}단`;
     ctx.fillText(`${gTxt} · ${Math.round(Math.abs(car.speedKmh))}`, W * 0.265 + 47, dashY + 29);
 
-    // Rotating Porter II Steering Wheel (left driver seat position)
+    // Rotating Porter II Steering Wheel
     const wheelX = W * 0.31;
-    const wheelY = H - 22;
-    const wheelR = 112;
-    const wheelRot = car.steer * 2.8;
-
+    const wheelY = H - 20;
+    const wheelR = 110;
     ctx.save();
     ctx.translate(wheelX, wheelY);
-    ctx.rotate(wheelRot);
-    // Outer rim
+    ctx.rotate(car.steer * 2.8);
     ctx.strokeStyle = '#111827';
     ctx.lineWidth = 18;
     ctx.beginPath(); ctx.arc(0, 0, wheelR, 0, Math.PI * 2); ctx.stroke();
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(0, 0, wheelR + 7, 0, Math.PI * 2); ctx.stroke();
-    // Top center alignment stripe (helpful for beginners!)
     ctx.strokeStyle = '#ef4444';
     ctx.lineWidth = 6;
     ctx.beginPath(); ctx.moveTo(0, -wheelR - 7); ctx.lineTo(0, -wheelR + 7); ctx.stroke();
-    // Spokes
     ctx.strokeStyle = '#1f2937';
     ctx.lineWidth = 14;
     ctx.beginPath();
     ctx.moveTo(-wheelR + 10, 0); ctx.lineTo(wheelR - 10, 0);
     ctx.moveTo(0, 0); ctx.lineTo(0, wheelR - 10);
     ctx.stroke();
-    // Horn hub
     ctx.fillStyle = '#0f172a';
     ctx.strokeStyle = '#475569';
     ctx.lineWidth = 2;
@@ -568,78 +669,23 @@ window.PorterFirstPersonRenderer = class PorterFirstPersonRenderer {
     ctx.restore();
   }
 
-  drawReverseCamera(ctx, stage, car, aiCars, peds, tlStates, simTime, W, H) {
-    const camW = 260;
-    const camH = 145;
-    const cx = W / 2 - camW / 2 + 120;
-    const cy = H - camH - 12;
-
-    ctx.save();
-    ctx.fillStyle = '#090d14';
-    ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.roundRect(cx - 4, cy - 22, camW + 8, camH + 26, 10); ctx.fill(); ctx.stroke();
-
-    ctx.fillStyle = '#fca5a5';
-    ctx.font = 'bold 12px sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText('📷 후방카메라 (R 후진 중)', cx + 6, cy - 6);
-
-    ctx.beginPath();
-    ctx.rect(cx, cy, camW, camH);
-    ctx.clip();
-    ctx.translate(cx, cy);
-
-    const revAngle = car.angle + Math.PI;
-    const revCam = {
-      x: car.x - Math.cos(car.angle) * 35,
-      y: car.y - Math.sin(car.angle) * 35,
-      angle: revAngle,
-      cos: Math.cos(revAngle),
-      sin: Math.sin(revAngle),
-      h: 26
-    };
-    this.renderWorldFromCamera(ctx, stage, car, aiCars, peds, tlStates, simTime, camW, camH, revCam, camH * 0.38, 175);
-
-    // Dynamic parking guide lines
-    const bend = car.steer * 55;
-    ctx.strokeStyle = 'rgba(34, 197, 94, 0.85)';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(camW * 0.2, camH);
-    ctx.quadraticCurveTo(camW * 0.28 + bend, camH * 0.65, camW * 0.34 + bend * 1.4, camH * 0.48);
-    ctx.moveTo(camW * 0.8, camH);
-    ctx.quadraticCurveTo(camW * 0.72 + bend, camH * 0.65, camW * 0.66 + bend * 1.4, camH * 0.48);
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
-    ctx.beginPath();
-    ctx.moveTo(camW * 0.24, camH * 0.85);
-    ctx.lineTo(camW * 0.76, camH * 0.85);
-    ctx.stroke();
-
-    ctx.restore();
-  }
-
-  drawMiniMap(ctx, stage, car, aiCars, tlStates, W, H) {
+  drawMiniMap(ctx, stage, car, aiCars, W, H) {
     const mw = 185;
     const mh = 122;
     const mx = W - mw - 12;
-    const my = H - mh - 124; // Above right mirror/sensor area
+    const my = H - mh - 124;
 
     ctx.save();
     ctx.fillStyle = 'rgba(11, 17, 26, 0.88)';
     ctx.strokeStyle = '#38bdf8';
     ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.roundRect(mx, my, mw, mh, 10); ctx.fill(); ctx.stroke();
-
     ctx.beginPath(); ctx.roundRect(mx + 2, my + 2, mw - 4, mh - 4, 8); ctx.clip();
 
     const scale = Math.min((mw - 16) / stage.world.w, (mh - 16) / stage.world.h);
     const ox = mx + (mw - stage.world.w * scale) / 2;
     const oy = my + (mh - stage.world.h * scale) / 2;
 
-    // Roads
     ctx.fillStyle = '#334155';
     (stage.roads || []).forEach((r) => ctx.fillRect(ox + r.x * scale, oy + r.y * scale, r.w * scale, r.h * scale));
     if (stage.roundabout) {
@@ -658,12 +704,10 @@ window.PorterFirstPersonRenderer = class PorterFirstPersonRenderer {
       ctx.fillStyle = '#22c55e';
       ctx.fillRect(ox + g.x * scale, oy + g.y * scale, Math.max(6, g.w * scale), Math.max(6, g.h * scale));
     }
-    // AI dots
     ctx.fillStyle = '#f8fafc';
     aiCars.forEach((ai) => {
       ctx.beginPath(); ctx.arc(ox + ai.x * scale, oy + ai.y * scale, 2.5, 0, Math.PI * 2); ctx.fill();
     });
-    // Player arrow
     const px = ox + car.x * scale;
     const py = oy + car.y * scale;
     ctx.translate(px, py);
@@ -675,26 +719,108 @@ window.PorterFirstPersonRenderer = class PorterFirstPersonRenderer {
     ctx.restore();
   }
 
+  hideWebGL() {
+    if (this.webglCanvas) this.webglCanvas.style.visibility = 'hidden';
+  }
+
   render(ctx, stage, car, aiCars, peds, tlStates, simTime, blinkPhase, bsmL, bsmR) {
+    if (!this.enabled) return;
+    this.webglCanvas.style.visibility = 'visible';
+
+    if (this.stageId !== stage.id || this.aiMeshes.length !== aiCars.length || this.pedMeshes.length !== peds.length) {
+      this.buildStageScene(stage, aiCars, peds);
+    }
+
+    const s = this.scale;
+
+    // Update AI vehicles
+    aiCars.forEach((ai, i) => {
+      const m = this.aiMeshes[i];
+      if (!m) return;
+      m.position.set(ai.x * s, 0, ai.y * s);
+      m.rotation.y = -ai.angle;
+    });
+
+    // Update Pedestrians with walking animation
+    peds.forEach((p, i) => {
+      const m = this.pedMeshes[i];
+      if (!m) return;
+      m.position.set(p.x * s, 0, p.y * s);
+      const swing = Math.sin(simTime * 9) * 0.45;
+      m.userData.legL.rotation.x = swing;
+      m.userData.legR.rotation.x = -swing;
+    });
+
+    // Update Traffic Light bulbs
+    (stage.trafficLights || []).forEach((tl) => {
+      const b = this.tlBulbs[tl.id];
+      const st = tlStates[tl.id];
+      if (!b || !st) return;
+      b.red.material.color.setHex(st.state === 'RED' ? 0xef4444 : 0x1e293b);
+      b.yellow.material.color.setHex(st.state === 'YELLOW' ? 0xf59e0b : 0x1e293b);
+      b.green.material.color.setHex(st.state === 'GREEN' ? 0x22c55e : 0x1e293b);
+    });
+
+    // Position 1st-person Porter II cab camera (high driver seat!)
+    const camX = (car.x + Math.cos(car.angle) * 20) * s;
+    const camZ = (car.y + Math.sin(car.angle) * 20) * s;
+    const lookX = camX + Math.cos(car.angle) * 30;
+    const lookZ = camZ + Math.sin(car.angle) * 30;
+    this.camera.position.set(camX, 1.95, camZ);
+    this.camera.lookAt(lookX, 1.55, lookZ);
+
     const W = ctx.canvas.width;
     const H = ctx.canvas.height;
-    const horizonY = H * 0.43;
 
-    // Eye slightly forward in Porter II cab
-    const cam = {
-      x: car.x + Math.cos(car.angle) * 20,
-      y: car.y + Math.sin(car.angle) * 20,
-      angle: car.angle,
-      cos: Math.cos(car.angle),
-      sin: Math.sin(car.angle),
-      h: this.camH
-    };
+    // Render full 3D main viewport
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, W, H);
+    this.renderer.render(this.scene, this.camera);
 
-    this.renderWorldFromCamera(ctx, stage, car, aiCars, peds, tlStates, simTime, W, H, cam, horizonY, this.fov);
-    this.drawCabOverlay(ctx, stage, car, aiCars, blinkPhase, bsmL, bsmR, W, H);
+    // Draw 2D Porter II Cockpit Overlay + Mini-map on #game-canvas
+    this.drawCabOverlay(ctx, stage, car, blinkPhase, bsmL, bsmR, W, H);
+    this.drawMiniMap(ctx, stage, car, aiCars, W, H);
+
+    // If Reverse gear (R): render real 3D rear camera pip!
     if (car.gear === -1) {
-      this.drawReverseCamera(ctx, stage, car, aiCars, peds, tlStates, simTime, W, H);
+      const rw = 260;
+      const rh = 145;
+      const rx = Math.round(W / 2 - rw / 2 + 120);
+      const ry = 12; // WebGL y is from bottom
+      const rxTop = H - ry - rh;
+
+      const revX = (car.x - Math.cos(car.angle) * 42) * s;
+      const revZ = (car.y - Math.sin(car.angle) * 42) * s;
+      this.revCamera.position.set(revX, 1.45, revZ);
+      this.revCamera.lookAt(revX - Math.cos(car.angle) * 25, 0.7, revZ - Math.sin(car.angle) * 25);
+
+      this.renderer.setScissorTest(true);
+      this.renderer.setScissor(rx, ry, rw, rh);
+      this.renderer.setViewport(rx, ry, rw, rh);
+      this.renderer.render(this.scene, this.revCamera);
+      this.renderer.setScissorTest(false);
+
+      // Clear cockpit over pip area so WebGL reverse cam shows through, then draw guide lines
+      ctx.clearRect(rx, rxTop, rw, rh);
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(rx, rxTop, rw, rh);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(rx, rxTop - 20, rw, 20);
+      ctx.fillStyle = '#fca5a5';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('📷 3D 후방카메라 (R 후진 중)', rx + 8, rxTop - 6);
+
+      const bend = car.steer * 55;
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.9)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(rx + rw * 0.2, rxTop + rh);
+      ctx.quadraticCurveTo(rx + rw * 0.28 + bend, rxTop + rh * 0.65, rx + rw * 0.34 + bend * 1.4, rxTop + rh * 0.48);
+      ctx.moveTo(rx + rw * 0.8, rxTop + rh);
+      ctx.quadraticCurveTo(rx + rw * 0.72 + bend, rxTop + rh * 0.65, rx + rw * 0.66 + bend * 1.4, rxTop + rh * 0.48);
+      ctx.stroke();
     }
-    this.drawMiniMap(ctx, stage, car, aiCars, tlStates, W, H);
   }
 };

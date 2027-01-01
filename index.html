@@ -46,6 +46,7 @@
 
       <!-- Main Viewport -->
       <section class="viewport-wrap">
+        <canvas id="webgl-canvas" width="1080" height="580" aria-hidden="true"></canvas>
         <canvas id="game-canvas" width="1080" height="580" aria-label="포터 주행 시뮬레이션 화면"></canvas>
 
         <!-- Live Korean Driving Coach Banner (hidden in autonomous exam mode) -->
@@ -211,6 +212,7 @@
     </div>
   </dialog>
 
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
   <script src="audio.js"></script>
   <script src="scenarios.js"></script>
   <script src="quiz.js"></script>

@@ -1132,10 +1132,13 @@
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!stage || !car) return;
 
-    if (viewMode === 'fpv') {
+    if (viewMode === 'fpv' && fpvRenderer.enabled) {
       fpvRenderer.render(ctx, stage, car, aiCars, peds, tlStates, simTime, blinkPhase, bsmLeftAlert, bsmRightAlert);
       return;
     }
+    fpvRenderer.hideWebGL();
+    ctx.fillStyle = '#141c24';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Smooth camera
     camera.x += (car.x - camera.x) * 0.12;
